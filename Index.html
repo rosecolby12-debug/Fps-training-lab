@@ -1,0 +1,316 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FPS Training Lab V2</title>
+<style>
+*{box-sizing:border-box}
+body{background:#0b111a;color:#eee;font:16px system-ui;margin:16px}
+h1{color:#45e6a8;margin-bottom:4px}
+.panel{background:#182332;padding:14px;border-radius:12px;margin:12px 0}
+button,select{background:#29394c;color:white;border:1px solid #526477;border-radius:7px;padding:12px;margin:4px}
+button{cursor:pointer}
+.primary{background:#45e6a8;color:#071710;font-weight:bold}
+canvas{width:100%;background:#101923;border-radius:10px;touch-action:none}
+label{display:block;margin:10px 0}
+input[type=range]{width:55%;accent-color:#45e6a8}
+small{color:#aab8c8}
+</style>
+</head>
+<body>
+<h1>FPS TRAINING LAB V2</h1>
+<small>Xbox Controller Performance Trainer</small>
+
+<div class="panel">
+<select id="profile">
+<option>Warzone</option>
+<option>Multiplayer</option>
+</select>
+
+<select id="mode">
+<option>Tracking</option>
+<option>Flick</option>
+<option>Recoil practice</option>
+<option>Reaction time</option>
+</select>
+
+<select id="duration">
+<option value="30">30 seconds</option>
+<option value="60" selected>60 seconds</option>
+<option value="120">120 seconds</option>
+</select>
+
+<label>Sensitivity: <span id="sv">4</span>
+<input id="sens" type="range" min="1" max="20" value="4">
+</label>
+
+<label>Dead zone: <span id="dv">10</span>%
+<input id="dead" type="range" min="0" max="30" value="10">
+</label>
+
+<label>Response curve
+<select id="curve">
+<option>Dynamic</option>
+<option>Linear</option>
+<option>Standard</option>
+</select>
+</label>
+
+<label>Target speed
+<input id="speed" type="range" min="1" max="10" value="5">
+</label>
+
+<button class="primary" id="start">Start training</button>
+<button id="calibrate">Calibrate sticks</button>
+<button id="full">Full screen</button>
+</div>
+
+<div class="panel">
+<div id="diag">Press a controller button to connect.</div>
+<div id="stats">Ready to train</div>
+</div>
+
+<canvas id="arena" width="960" height="540"></canvas>
+
+<div class="panel">
+<h3>Performance history</h3>
+<div id="history">No completed sessions yet.</div>
+<button id="clear">Clear history</button>
+</div>
+
+<small>RT: Fire | Right stick: Aim | A: Start training.
+Standalone practice simulator. Does not modify online games.</small>
+
+<script>
+const $=id=>document.getElementById(id);
+const c=$('arena'),g=c.getContext('2d');
+let x=480,y=270,tx=480,ty=270;
+let hits=0,shots=0,rt=0,kick=0;
+let active=false,start=0,spawn=0;
+let prev=performance.now();
+let lastFire=false,lastA=false;
+let calibration=0,drift=0;
+let visible=true,appear=0;
+let history=[];
+
+try{
+history=JSON.parse(localStorage.getItem('fpsHistory')||'[]');
+}catch(e){}
+
+function radius(){
+return $('profile').value==='Warzone'?18:28;
+}
+
+function target(){
+tx=50+Math.random()*860;
+ty=50+Math.random()*440;
+spawn=performance.now();
+visible=true;
+if($('mode').value==='Reaction time'){
+visible=false;
+appear=spawn+500+Math.random()*1800;
+}
+}
+
+function begin(){
+hits=shots=rt=kick=0;
+x=480;y=270;
+active=true;
+start=performance.now();
+target();
+}
+
+function shoot(){
+if(!active)return;
+shots++;
+if(visible&&Math.hypot(x-tx,y-ty)<radius()){
+hits++;
+rt+=performance.now()-spawn;
+if($('mode').value!=='Tracking')target();
+}
+if($('mode').value==='Recoil practice')kick+=15;
+}
+
+function showHistory(){
+$('history').textContent=history.length?
+history.slice(0,8).map(s=>
+s.profile+' | '+s.mode+' | '+s.hits+
+'/'+s.shots+' hits | '+s.accuracy+'% accuracy'
+).join('\n'):'No completed sessions yet.';
+$('history').style.whiteSpace='pre-line';
+}
+
+function finish(){
+active=false;
+history.unshift({
+profile:$('profile').value,
+mode:$('mode').value,
+hits,shots,
+accuracy:shots?Math.round(hits/shots*100):0
+});
+history=history.slice(0,30);
+try{
+localStorage.setItem('fpsHistory',JSON.stringify(history));
+}catch(e){}
+showHistory();
+}
+
+$('start').onclick=begin;
+$('clear').onclick=()=>{
+history=[];
+try{localStorage.removeItem('fpsHistory')}catch(e){}
+showHistory();
+};
+
+$('full').onclick=()=>{
+if(c.requestFullscreen)c.requestFullscreen().catch(()=>{});
+};
+
+$('calibrate').onclick=()=>{
+calibration=performance.now()+3000;
+drift=0;
+$('diag').textContent='Release both sticks for 3 seconds.';
+};
+
+$('sens').oninput=()=>$('sv').textContent=$('sens').value;
+$('dead').oninput=()=>$('dv').textContent=$('dead').value;
+
+function response(v){
+let d=+$('dead').value/100;
+let n=Math.max(0,(Math.abs(v)-d)/(1-d));
+let curve=$('curve').value;
+if(curve==='Dynamic')n=Math.pow(n,0.8);
+if(curve==='Standard')n=Math.pow(n,1.5);
+return Math.sign(v)*n;
+}
+
+c.onpointerdown=e=>{
+let r=c.getBoundingClientRect();
+x=(e.clientX-r.left)*960/r.width;
+y=(e.clientY-r.top)*540/r.height;
+shoot();
+};
+
+function frame(now){
+let dt=Math.min(0.05,(now-prev)/1000);
+prev=now;
+
+let pad=Array.from(navigator.getGamepads?.()||[]).find(Boolean);
+
+if(pad){
+let a=pad.axes[2]||0;
+let b=pad.axes[3]||0;
+let lx=pad.axes[0]||0;
+let ly=pad.axes[1]||0;
+
+x+=response(a)*+$('sens').value*100*dt;
+y+=response(b)*+$('sens').value*100*dt;
+
+let fire=!!pad.buttons[7]?.pressed;
+let pressA=!!pad.buttons[0]?.pressed;
+
+if(fire&&!lastFire)shoot();
+if(pressA&&!lastA&&!active)begin();
+
+lastFire=fire;
+lastA=pressA;
+
+if(calibration){
+drift=Math.max(drift,Math.abs(a),Math.abs(b),
+Math.abs(lx),Math.abs(ly));
+
+if(now>=calibration){
+let suggested=Math.min(30,Math.ceil(drift*100)+2);
+$('dead').value=suggested;
+$('dv').textContent=suggested;
+calibration=0;
+}
+}
+
+$('diag').textContent=calibration?
+'Calibrating: release both sticks':
+'Controller connected | Right X: '+a.toFixed(3)+
+' | Right Y: '+b.toFixed(3)+
+' | Left X: '+lx.toFixed(3)+
+' | Left Y: '+ly.toFixed(3);
+
+}else{
+$('diag').textContent='No controller detected. Press A on your controller.';
+if(calibration)calibration=0;
+}
+
+y-=kick*dt*8;
+kick*=Math.exp(-dt*8);
+
+x=Math.max(0,Math.min(960,x));
+y=Math.max(0,Math.min(540,y));
+
+if(active&&$('mode').value==='Tracking'){
+let speed=+$('speed').value/5;
+tx=480+350*Math.sin((now-start)/1000*speed);
+ty=270+180*Math.cos((now-start)/1300*speed);
+}
+
+if(active&&!visible&&now>=appear){
+visible=true;
+spawn=now;
+}
+
+let duration=+$('duration').value;
+let remaining=Math.max(0,duration-(now-start)/1000);
+
+if(active&&remaining<=0)finish();
+
+g.fillStyle='#101923';
+g.fillRect(0,0,960,540);
+
+g.strokeStyle='#233143';
+g.lineWidth=1;
+for(let i=0;i<960;i+=60){
+g.beginPath();g.moveTo(i,0);g.lineTo(i,540);g.stroke();
+}
+for(let i=0;i<540;i+=60){
+g.beginPath();g.moveTo(0,i);g.lineTo(960,i);g.stroke();
+}
+
+if(active&&visible){
+g.fillStyle='#ffad42';
+g.beginPath();
+g.arc(tx,ty,radius(),0,Math.PI*2);
+g.fill();
+}
+
+g.strokeStyle='#45e6a8';
+g.lineWidth=2;
+g.beginPath();
+g.moveTo(x-14,y);g.lineTo(x+14,y);
+g.moveTo(x,y-14);g.lineTo(x,y+14);
+g.stroke();
+
+if(!active){
+g.fillStyle='#ffffff';
+g.font='24px system-ui';
+g.textAlign='center';
+g.fillText('Press A or Start Training',480,65);
+}
+
+if(start){
+$('stats').textContent=
+'Hits: '+hits+'/'+shots+
+' | Accuracy: '+(shots?Math.round(hits/shots*100):0)+'%'+
+' | '+($('mode').value==='Tracking'?'Tracking drill':
+'Mean hit time: '+(hits?Math.round(rt/hits):0)+' ms')+
+' | Time: '+Math.ceil(remaining)+'s'+
+(active?'':' | Complete');
+}
+
+requestAnimationFrame(frame);
+}
+
+showHistory();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
